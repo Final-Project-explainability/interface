@@ -3,7 +3,7 @@
 require("dotenv").config(); // Load environment variables early
 
 const express = require("express");
-const mongoose = require("mongoose");
+const { createClient } = require("@supabase/supabase-js");
 const cors = require("cors");
 const bodyParser = require("body-parser");
 const morgan = require("morgan");
@@ -27,6 +27,110 @@ dotenv.config();
 
 
 const SECRET_KEY = process.env.JWT_SECRET || "defaultsecretkey";
+const supabaseUrl = process.env.SUPABASE_URL;
+const supabaseServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+if (!supabaseUrl || !supabaseServiceRoleKey) {
+  console.warn("⚠️ Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY");
+}
+
+const supabase = supabaseUrl && supabaseServiceRoleKey
+  ? createClient(supabaseUrl, supabaseServiceRoleKey)
+  : null;
+
+const USER_SELECT = [
+  "id",
+  "username",
+  "full_name",
+  "title",
+  "license_id",
+  "specialty",
+  "phone_number",
+  "status",
+  "gender",
+  "email",
+  "profile_picture_url",
+  "is_admin",
+  "password_hash",
+].join(",");
+
+function requireSupabase() {
+  if (!supabase) {
+    throw new Error("Supabase is not configured");
+  }
+  return supabase;
+}
+
+function toApiUser(row, includePassword = false) {
+  if (!row) return null;
+
+  const user = {
+    _id: row.id,
+    username: row.username,
+    fullName: row.full_name,
+    title: row.title,
+    licenseId: row.license_id,
+    specialty: row.specialty,
+    phoneNumber: row.phone_number,
+    status: row.status,
+    gender: row.gender,
+    email: row.email,
+    profilePictureUrl: row.profile_picture_url,
+    isAdmin: row.is_admin,
+  };
+
+  if (includePassword) {
+    user.password = row.password_hash;
+  }
+
+  return user;
+}
+
+async function toDbUser(input, hashPassword = false) {
+  const user = {};
+
+  if (input.username !== undefined) user.username = input.username;
+  if (input.fullName !== undefined) user.full_name = input.fullName;
+  if (input.title !== undefined) user.title = input.title;
+  if (input.licenseId !== undefined) user.license_id = input.licenseId || null;
+  if (input.specialty !== undefined) user.specialty = input.specialty || null;
+  if (input.phoneNumber !== undefined) user.phone_number = input.phoneNumber || null;
+  if (input.status !== undefined) user.status = input.status;
+  if (input.gender !== undefined) user.gender = input.gender;
+  if (input.email !== undefined) user.email = input.email || null;
+  if (input.profilePictureUrl !== undefined) user.profile_picture_url = input.profilePictureUrl || null;
+  if (input.isAdmin !== undefined) user.is_admin = input.isAdmin;
+
+  if (input.password !== undefined) {
+    user.password_hash = hashPassword
+      ? await bcrypt.hash(input.password, 10)
+      : input.password;
+  }
+
+  return user;
+}
+
+async function findUserById(id) {
+  const { data, error } = await requireSupabase()
+    .from("users")
+    .select(USER_SELECT)
+    .eq("id", id)
+    .maybeSingle();
+
+  if (error) throw error;
+  return data;
+}
+
+async function findUserByUsername(username) {
+  const { data, error } = await requireSupabase()
+    .from("users")
+    .select(USER_SELECT)
+    .ilike("username", username)
+    .maybeSingle();
+
+  if (error) throw error;
+  return data;
+}
 
 // Initialize Express App
 const app = express();
@@ -34,49 +138,9 @@ app.use(cors());
 app.use(bodyParser.json());
 app.use(morgan("dev"));
 
-// Connect to MongoDB
-mongoose
-  .connect("mongodb://localhost:27017/ExplainabilityDataBase", {
-    useNewUrlParser: true,
-    useUnifiedTopology: true,
-  })
-  .then(() => console.log("Connected to MongoDB"))
-  .catch((err) => console.error("Failed to connect to MongoDB:", err));
-
-// User Schema Definition
-const UserSchema = new mongoose.Schema({
-  username: { type: String, unique: true, required: true },
-  fullName: { type: String, required: true },
-  title: {
-    type: String,
-    enum: ["Dr.", "Prof.", "Mr.", "Ms.", "Mrs.", "Miss", "Rev.", "Rabbi", "Fr.", "Eng.", "Adv.", "Hon.", "Sir", "Dame", "None"],
-    default: "None"
-  },
-  licenseId: { type: String, default: null },
-  specialty: { type: String, default: null },
-  phoneNumber: { type: String, default: null },
-  status: { type: String, enum: ["active", "inactive"], default: "active" },
-  gender: { type: String, enum: ["male", "female"], required: true },
-  email: { type: String, default: null },
-  profilePictureUrl: { type: String, default: null },
-  isAdmin: { type: Boolean, default: false },
-  password: { type: String, required: true },
+app.get("/", (req, res) => {
+  res.json({ status: "ok", service: "mediclear-backend" });
 });
-
-// Hash password before saving
-UserSchema.pre("save", async function (next) {
-  // Skip hashing if the password field wasn't modified
-  if (!this.isModified("password")) return next();
-
-  // Generate a cryptographic salt (adds randomness to the hash)
-  const salt = await bcrypt.genSalt(10);
-
-  // Hash the password using the salt
-  this.password = await bcrypt.hash(this.password, salt);
-  next();
-});
-
-const User = mongoose.model("User", UserSchema);
 
 // Middleware to verify JWT token
 const authenticateToken = (req, res, next) => {
@@ -100,18 +164,18 @@ app.post("/login", async (req, res) => {
 
   try {
     // Attempt to find the user by username
-    const user = await User.findOne({ username });
+    const user = await findUserByUsername(username);
     if (!user) return res.status(404).json({ error: "User not found" });
 
     // Compare the provided password with the stored hashed password
-    const isMatch = await bcrypt.compare(password, user.password);
+    const isMatch = await bcrypt.compare(password, user.password_hash);
     if (!isMatch) {
       return res.status(401).json({ error: "Invalid username or password" });
     }
 
     // Generate JWT token upon successful authentication
     const token = jwt.sign(
-      { id: user._id, username: user.username },
+      { id: user.id, username: user.username },
       SECRET_KEY,
       { expiresIn: "1h" }
     );
@@ -120,18 +184,7 @@ app.post("/login", async (req, res) => {
     res.json({
       token,
       user: {
-        _id: user._id,
-        licenseId: user.licenseId,
-        username: user.username,
-        fullName: user.fullName,
-        title: user.title,
-        specialty: user.specialty,
-        phoneNumber: user.phoneNumber,
-        status: user.status,
-        gender: user.gender,
-        email: user.email,
-        profilePictureUrl: user.profilePictureUrl,
-        isAdmin: user.isAdmin,
+        ...toApiUser(user),
       },
     });
   } catch (error) {
@@ -148,8 +201,13 @@ app.get("/auth/verify", authenticateToken, (req, res) => {
 // Get all users
 app.get("/users", authenticateToken, async (req, res) => {
   try {
-    const users = await User.find();
-    res.json(users);
+    const { data, error } = await requireSupabase()
+      .from("users")
+      .select(USER_SELECT)
+      .order("username");
+
+    if (error) throw error;
+    res.json(data.map((user) => toApiUser(user, true)));
   } catch (error) {
     res.status(500).json({ error: "Failed to fetch users" });
   }
@@ -158,10 +216,17 @@ app.get("/users", authenticateToken, async (req, res) => {
 // Add new user
 app.post("/users", async (req, res) => {
   try {
-    const newUser = new User(req.body);
-    await newUser.save();
-    res.status(201).json(newUser);
+    const newUser = await toDbUser(req.body, true);
+    const { data, error } = await requireSupabase()
+      .from("users")
+      .insert(newUser)
+      .select(USER_SELECT)
+      .single();
+
+    if (error) throw error;
+    res.status(201).json(toApiUser(data, true));
   } catch (error) {
+    console.error("Error adding user:", error);
     res.status(500).json({ error: "Failed to add user" });
   }
 });
@@ -173,23 +238,23 @@ app.patch("/users/:id/password", authenticateToken, async (req, res) => {
     const { currentPassword, newPassword } = req.body;
 
     // Find user by ID
-    const user = await User.findById(id);
+    const user = await findUserById(id);
     if (!user) {
       return res.status(404).json({ success: false, message: "User not found" });
     }
 
     // Compare the current password with the stored (hashed) password
-    const isMatch = await bcrypt.compare(currentPassword, user.password);
+    const isMatch = await bcrypt.compare(currentPassword, user.password_hash);
     if (!isMatch) {
       return res.status(401).json({ success: false, message: "Incorrect current password" });
     }
 
-    // Assign the new password directly
-    // The Mongoose pre('save') hook will automatically hash it
-    user.password = newPassword;
+    const { error } = await requireSupabase()
+      .from("users")
+      .update({ password_hash: await bcrypt.hash(newPassword, 10) })
+      .eq("id", id);
 
-    // Save the updated user
-    await user.save();
+    if (error) throw error;
 
     res.json({ success: true, message: "Password updated successfully" });
   } catch (error) {
@@ -202,17 +267,23 @@ app.patch("/users/:id/password", authenticateToken, async (req, res) => {
 app.patch("/users/:id/status", authenticateToken, async (req, res) => {
   try {
     const { id } = req.params; // Extract user ID from the URL
-    const user = await User.findById(id); // Find the user by ID
+    const user = await findUserById(id); // Find the user by ID
 
     if (!user) {
       return res.status(404).json({ error: "User not found" }); // Return error if user is not found
     }
 
     // Toggle the user's status between "active" and "inactive"
-    user.status = user.status === "active" ? "inactive" : "active";
-    await user.save(); // Save the updated status to the database
+    const nextStatus = user.status === "active" ? "inactive" : "active";
+    const { data, error } = await requireSupabase()
+      .from("users")
+      .update({ status: nextStatus })
+      .eq("id", id)
+      .select(USER_SELECT)
+      .single();
 
-    res.json({ message: "User status updated", user }); // Send confirmation response
+    if (error) throw error;
+    res.json({ message: "User status updated", user: toApiUser(data, true) }); // Send confirmation response
   } catch (error) {
     console.error("Error updating user status:", error);
     res.status(500).json({ error: "Failed to update user status" }); // Handle any errors
@@ -230,13 +301,21 @@ app.patch("/users/:id/updateDetails", authenticateToken, async (req, res) => {
       return res.status(400).json({ error: "Password update is not allowed here" });
     }
 
-    const updatedUser = await User.findByIdAndUpdate(id, updates, { new: true }).select("-password");
+    const dbUpdates = await toDbUser(updates);
+    const { data: updatedUser, error } = await requireSupabase()
+      .from("users")
+      .update(dbUpdates)
+      .eq("id", id)
+      .select(USER_SELECT)
+      .maybeSingle();
+
+    if (error) throw error;
 
     if (!updatedUser) {
       return res.status(404).json({ error: "User not found" });
     }
 
-    res.json({ message: "User updated successfully", user: updatedUser });
+    res.json({ message: "User updated successfully", user: toApiUser(updatedUser) });
   } catch (error) {
     console.error("Error updating user profile:", error);
     res.status(500).json({ error: "Failed to update user profile" });
@@ -248,14 +327,21 @@ app.delete("/users/:id", authenticateToken, async (req, res) => {
   try {
     const { id } = req.params; // Extract user ID from the URL
 
-    const deletedUser = await User.findByIdAndDelete(id); // Attempt to delete the user by ID
+    const { data: deletedUser, error } = await requireSupabase()
+      .from("users")
+      .delete()
+      .eq("id", id)
+      .select(USER_SELECT)
+      .maybeSingle();
+
+    if (error) throw error;
 
     if (!deletedUser) {
       return res.status(404).json({ error: "User not found" }); // If the user doesn't exist, return 404
     }
 
     // Return success message along with the deleted user data
-    res.json({ message: "User deleted successfully", deletedUser });
+    res.json({ message: "User deleted successfully", deletedUser: toApiUser(deletedUser, true) });
   } catch (error) {
     console.error("Error deleting user:", error);
     res.status(500).json({ error: "Failed to delete user" }); // Handle server error
@@ -266,13 +352,13 @@ app.delete("/users/:id", authenticateToken, async (req, res) => {
 app.get("/user/:id", authenticateToken, async (req, res) => {
   try {
     const { id } = req.params; // Extract the user ID from the URL
-    const user = await User.findById(id).select("-password"); // Find user by ID and exclude password from the result
+    const user = await findUserById(id); // Find user by ID and exclude password from the result
 
     if (!user) {
       return res.status(404).json({ error: "User not found" }); // Return 404 if the user doesn't exist
     }
 
-    res.json(user); // Return user data to the frontend
+    res.json(toApiUser(user)); // Return user data to the frontend
   } catch (error) {
     console.error("Error fetching user details:", error);
     res.status(500).json({ error: "Failed to fetch user details" }); // Handle unexpected errors
@@ -285,7 +371,7 @@ app.get("/users/check-username/:username", async (req, res) => {
     const { username } = req.params;
 
     // Search for username, case-insensitive (ignoring uppercase/lowercase differences)
-    const existingUser = await User.findOne({ username: { $regex: `^${username}$`, $options: "i" } });
+    const existingUser = await findUserByUsername(username);
 
     if (existingUser) {
       return res.json({ available: false, message: "Username is already taken" });
@@ -308,9 +394,15 @@ app.get("/users/check-license/:licenseId", async (req, res) => {
       return res.status(400).json({ error: "License ID is required" });
     }
 
-    const existingUser = await User.findOne({ licenseId });
+    const { data: existingUser, error } = await requireSupabase()
+      .from("users")
+      .select(USER_SELECT)
+      .eq("license_id", licenseId)
+      .maybeSingle();
 
-    if (existingUser && existingUser._id.toString() !== userId) {
+    if (error) throw error;
+
+    if (existingUser && existingUser.id !== userId) {
       return res.json({ available: false, message: "License ID is already taken" });
     }
 
@@ -328,13 +420,15 @@ app.patch("/users/:id/reset-password", authenticateToken, async (req, res) => {
     const { newPassword } = req.body;
 
     // Find user by ID
-    const user = await User.findById(id);
+    const user = await findUserById(id);
     if (!user) return res.status(404).json({ success: false, message: "User not found" });
 
-    // Set the new password (encryption will be handled automatically by mongoose pre('save'))
-    user.password = newPassword;
+    const { error } = await requireSupabase()
+      .from("users")
+      .update({ password_hash: await bcrypt.hash(newPassword, 10) })
+      .eq("id", id);
 
-    await user.save();  // Save updated user with new password
+    if (error) throw error;
 
     res.json({ success: true, message: "Password reset successfully" });
   } catch (error) {
@@ -355,7 +449,7 @@ app.post("/recover-password", async (req, res) => {
   }
 
   try {
-    const user = await User.findOne({ username: username.toLowerCase() });
+    const user = await findUserByUsername(username.toLowerCase());
 
     if (!user) {
       console.warn("⚠️ User not found:", username);
@@ -379,8 +473,12 @@ app.post("/recover-password", async (req, res) => {
     const newPasswordPlain = crypto.randomBytes(6).toString("base64").replace(/[+/=]/g, "").slice(0, 10);
     console.log("🔑 Generated new password:", newPasswordPlain);
 
-    user.password = newPasswordPlain;
-    await user.save();
+    const { error: passwordUpdateError } = await requireSupabase()
+      .from("users")
+      .update({ password_hash: await bcrypt.hash(newPasswordPlain, 10) })
+      .eq("id", user.id);
+
+    if (passwordUpdateError) throw passwordUpdateError;
     console.log("✅ Password updated for user:", user.username);
 
     const htmlContent = `
@@ -388,7 +486,7 @@ app.post("/recover-password", async (req, res) => {
         <!-- TODO: replace the logo image after uploading to GitHub -->
         <img src="https://mediclear.cs.bgu.ac.il//static/img/MediClear-logoName.6591a19f.png" alt="MediClear ICU" style="height: 80px; margin-bottom: 20px;" />
         <h2 style="color: #009688;">Your password has been reset</h2>
-        <p>Hello ${user.fullName},</p>
+        <p>Hello ${user.full_name},</p>
         <p>Your password has been reset as requested. Your new password is:</p>
         <div style="background: #f3f3f3; padding: 10px; border-radius: 8px; font-size: 18px; font-weight: bold;">
           ${newPasswordPlain}
@@ -405,7 +503,7 @@ app.post("/recover-password", async (req, res) => {
     const mailSent = await sendEmail({
       to: user.email,
       subject: "MediClear ICU - Password Reset",
-      text: `Hello ${user.fullName}, your password has been reset. New password: ${newPasswordPlain}`,
+      text: `Hello ${user.full_name}, your password has been reset. New password: ${newPasswordPlain}`,
       html: htmlContent,
     });
 
@@ -426,12 +524,10 @@ app.post("/recover-password", async (req, res) => {
 
 
 // Start the server
-const PORT = 3000;
+const PORT = process.env.PORT || 3000;
 app.listen(PORT, () =>
   console.log(`Server running on http://localhost:${PORT}`)
 );
-
-
 
 
 

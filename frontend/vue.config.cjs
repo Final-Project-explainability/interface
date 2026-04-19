@@ -1,7 +1,7 @@
 // vue.config.cjs
 
 module.exports = {
-  outputDir: "C:/nginx-1.27.4/nginx-1.27.4/html",
+  outputDir: "dist",
   assetsDir: "static",
   publicPath: "/",
 

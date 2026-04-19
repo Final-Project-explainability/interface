@@ -1,0 +1,6 @@
+username,full_name,title,license_id,specialty,phone_number,status,gender,email,profile_picture_url,is_admin,password_hash
+admin,System Administrator,None,,System Admin,,active,male,admin@system.com,,true,$2b$10$fi7KQ3zBJKsee229Qco6duotaITM9xubkDm.DPAbSic1wU46CIPRy
+adam,Adam Smith,Dr.,123456789,Cardiologist,123-456-7890,active,male,adam.smith@hospital.com,https://example.com/images/adam.jpg,false,$2b$10$eor22SuWn0oiP3h.hREbUuLMdVQHfhLJj/7l5/N43XC/U5BN5mDAy
+sarah,Sarah Johnson,Prof.,321654987,Surgery,987-654-3210,active,female,sarah.johnson@university.com,https://example.com/images/sarah.jpg,false,$2b$10$B4sBtHotw0mMNgwXDbm9puzLhy2iiiU30G0ZiVHYEVhY8ugZ.aMou
+daniel,Daniel Brown,Dr.,987654321,Neurologist,555-666-7777,inactive,male,daniel.brown@hospital.com,https://example.com/images/daniel.jpg,false,$2b$10$ufNsJoDDHLhw7ZFyd./JDu7hRVs7RKgr6dfL./u5Hkvr96OfykkjG
+lisa,Lisa White,Ms.,,,444-555-6666,active,female,lisa.white@office.com,https://example.com/images/lisa.jpg,false,$2b$10$/9knbqdDpUSRiOoDRdL4RuhV.e0.DQs1Fta8BD8/45PQNcJlmWh5y
